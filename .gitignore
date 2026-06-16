@@ -1,0 +1,33 @@
+# STM32 build artifacts
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.elf
+*.bin
+*.out
+*.lst
+*.map
+*.htm
+*.dep
+*.iex
+*.bak
+*.ddl
+
+# MDK-ARM output
+MDK-ARM/*/
+MDK-ARM/*.uvguix.*
+MDK-ARM/*.scvd
+
+# STM32CubeIDE
+.settings/
+.project
+.cproject
+Debug/
+Release/
+
+# OS junk
+Thumbs.db
+.DS_Store
+Desktop.ini
