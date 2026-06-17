@@ -29,6 +29,7 @@
 /* USER CODE BEGIN Includes */
 #include "tm7707.h"
 #include "temperature.h"
+#include "temp_calibration.h"
 
 /* USER CODE END Includes */
 
@@ -99,6 +100,9 @@ int main(void)
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
   TM7707_Init(TM7707_FILTER_50HZ);
+
+  /* 加载温度校准数据 (从Flash), 未校准则使用默认参数 */
+  TempCal_Init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -115,22 +119,38 @@ int main(void)
         HAL_Delay(1);
         if (TM7707_DRDY_READ() == GPIO_PIN_RESET) {
 
-            /* 读取 PT100 电阻值 (含零准补偿) */
-            r_pt100     = TM7707_ReadPT100Resistance();
+            /* 读取原始ADC码并转电压 */
+            {
+                int32_t  adc_raw = TM7707_ReadData(TM7707_CH2);
+                uint32_t raw24   = (uint32_t)adc_raw & 0x00FFFFFF;
+                float    v_r2_raw = g_temp_cal.v_supply_eff * ((float)raw24 / 8388608.0f - 1.0f);
+                if (v_r2_raw < 0.0f) v_r2_raw = -v_r2_raw;
 
-            /* 等待 DRDY 恢复高电平, 避免重复读取 */
-            while (TM7707_DRDY_READ() == GPIO_PIN_RESET);
+                /* 计算PT100阻值 (应用校准) */
+                r_pt100 = TempCal_ApplyResistance(v_r2_raw, &g_temp_cal);
 
-            /* 电阻 → 温度 */
-            temperature = PT100_ResistanceToTemperature(r_pt100);
+                /* 等待 DRDY 恢复高电平, 避免重复读取 */
+                while (TM7707_DRDY_READ() == GPIO_PIN_RESET);
 
-            /* 串口输出 (原始格式) */
-            int len = sprintf(uart_buf,
-                    "R=%.1f ohm  T=%.2f C\r\n",
-                    r_pt100, temperature);
-            HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
+                /* 电阻 → 温度 */
+                temperature = PT100_ResistanceToTemperature(r_pt100);
 
-    
+                /* 串口输出 */
+                int len = sprintf(uart_buf,
+                        "R=%.1f ohm  T=%.2f C\r\n",
+                        r_pt100, temperature);
+                HAL_UART_Transmit(&huart1, (uint8_t *)uart_buf, len, 100);
+
+                /* ---- 检测串口校准指令 (非阻塞, 1ms超时) ---- */
+                {
+                    uint8_t rx_char;
+                    if (HAL_UART_Receive(&huart1, &rx_char, 1, 1) == HAL_OK) {
+                        TempCal_ProcessUartChar(rx_char, v_r2_raw, r_pt100, temperature);
+                    }
+                }
+            }
+
+
 //            int len_fw = sprintf(uart_buf,
 //                    "%.2f,%.1f\r\n",
 //                    temperature, r_pt100);

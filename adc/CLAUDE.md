@@ -220,11 +220,14 @@ TM7707 读取 24-bit ADC 数据：
 ├── stm32f0xx_hal_msp.c ← HAL Msp 层
 ├── tm7707.c            ← TM7707 驱动（寄存器读写、校准、AD转换）
 ├── temperature.c       ← 温度计算
+├── temp_calibration.c  ← 温度校准（单点/两点、Flash存储）
 └── system_stm32f0xx.c  ← 系统初始化
 
 ../Core/Inc/
 ├── tm7707.h            ← TM7707 寄存器定义 + 函数声明
-└── temperature.h       ← 温度计算声明
+├── temperature.h       ← 温度计算声明
+├── temp_calibration.h  ← 温度校准数据结构与API
+└── calibration.h       ← pH 校准数据结构
 ```
 
 ### 6.1 TM7707 驱动 API
@@ -296,8 +299,18 @@ TM7707 读取 24-bit ADC 数据：
 | 层级 | 校准方式 | 消除的误差 | 状态 |
 |---|---|---|---|
 | TM7707 内部 | `SelfCalibration()` — 自动写入 ZERO_CAL / FULL_CAL | ADC 芯片内部失调和增益 | ✅ 已做 |
-| 软件偏移 | `V_ZERO_OFFSET = 0.175V` — 28℃ 单点修正 | 信号链固定偏移（部分） | ⚠️ 单点 |
+| 软件偏移 | `V_ZERO_OFFSET = 0.17144V` — 0℃ 单点修正（硬编码） | 信号链固定偏移 | ✅ 已做 |
 | 软件增益 | **缺失** — 需要两点校准确定真实的 V、R2 | 基准电压容差 + R2 电阻容差 | ❌ 未做 |
+
+**当前校准参数（硬编码）**:
+```c
+#define V_SUPPLY         2.5f        // 激励电压（TM7707 比率式测量，会消掉）
+#define R2               510.0f      // 参考电阻（电路已知）
+#define V_ZERO_OFFSET    0.17144f    // 零点偏移（0℃ 冰水混合物校准）
+#define PT100_R0         103.2f      // PT100 传感器 0℃ 实测阻值
+```
+
+> **注意**: 当前使用硬编码校准值。Flash 校准存储功能暂不可用，因为 `CAL_FLASH_ADDR` 按 32KB Flash 计算（0x08007C00），但 STM32F030F4Px 仅有 16KB Flash（最后一页应为 0x08003C00，需将 `32U` 改为 `16U`）。详见 `debug_record_2026-06-17.md`。
 
 ### 8.3 两点校准原理
 
@@ -386,15 +399,22 @@ extern float cal_r2;          // 从 Flash 加载的真实参考电阻
 
 ### 8.7 校准数据存储
 
-利用 `calibration.c` 的 Flash 存储框架（最后一页 0x08007C00），存储 `V_supply_eff` 和 `R2_eff` 两个 float 值，上电自动加载。
+利用 Flash 最后一页存储校准数据，上电自动加载。
 
-存储布局（9 字节）：
+**存储地址**: `CAL_FLASH_ADDR`（`temp_calibration.c` 中定义，当前 `0x08007C00`）
+
+> **已知问题**: 代码中 `32U * FLASH_PAGE_SIZE` 按 32KB Flash 计算，但 STM32F030F4Px 只有 16KB。正确地址应为 `0x08003C00`（`16U * FLASH_PAGE_SIZE - FLASH_PAGE_SIZE`）。当前 Flash 保存功能不可用，使用硬编码校准值。修复时改为 `16U` 即可。
+
+存储布局（`TEMP_CAL_OFFSET=16`，共 16 字节）：
 
 | 偏移 | 内容 | 说明 |
 |---|---|---|
-| 0 | magic = 0xA5 | 校准有效标志 |
-| 1-4 | V_supply_eff (float) | 真实激励电压 |
-| 5-8 | R2_eff (float) | 真实参考电阻 |
+| 0 | magic_ok (0xA5) | 校准有效标志 |
+| 1 | two_point_done (0xA5) | 两点校准完成标志 |
+| 2-3 | 保留 | — |
+| 4-7 | v_supply_eff (float) | 真实激励电压 |
+| 8-11 | r2_eff (float) | 真实参考电阻 |
+| 12-15 | v_offset (float) | 零点偏移电压 |
 
 ---
 
@@ -421,4 +441,4 @@ extern float cal_r2;          // 从 Flash 加载的真实参考电阻
 
 ---
 
-> 最后更新：2026-06-11
+> 最后更新：2026-06-17

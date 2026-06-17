@@ -163,6 +163,8 @@ void TM7707_SetChannel(uint8_t ch, uint8_t gain)
     HAL_Delay(200);
 }
 
+
+
 /* ---- 多字节读寄存器: 先写通信寄存器(含通道), 再读 len 字节 ---- */
 void TM7707_ReadRegMulti(uint8_t reg, uint8_t ch, uint8_t *buf, uint8_t len)
 {

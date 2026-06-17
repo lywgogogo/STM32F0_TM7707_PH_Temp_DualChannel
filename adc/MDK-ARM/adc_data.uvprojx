@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32F030x6</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32F0xx_HAL_Driver/Inc;../Drivers/STM32F0xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F0xx/Include;../Drivers/CMSIS/Include</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32F0xx_HAL_Driver/Inc;../Drivers/STM32F0xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F0xx/Include;../Drivers/CMSIS/Include;..\Core\Src</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -443,6 +443,26 @@
               <FileName>tm7707.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Core\Src\tm7707.c</FilePath>
+            </File>
+            <File>
+              <FileName>calibration.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\calibration.c</FilePath>
+            </File>
+            <File>
+              <FileName>calibration.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\Core\Inc\calibration.h</FilePath>
+            </File>
+            <File>
+              <FileName>temp_calibration.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\Core\Inc\temp_calibration.h</FilePath>
+            </File>
+            <File>
+              <FileName>temp_calibration.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\temp_calibration.c</FilePath>
             </File>
           </Files>
         </Group>
