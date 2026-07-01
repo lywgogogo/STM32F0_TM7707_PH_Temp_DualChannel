@@ -184,15 +184,22 @@ $$f_{notch} = \frac{f_{CLK}}{128 \times FL} = \frac{2.4576\text{ MHz}}{128 \time
 ```
 while(1)
   │
-  ├─ DumpAllRegs() → 串口输出全部寄存器值（CH1 + CH2）
+  ├─ 1. 等待 CH2 DRDY 拉低 (温度通道)
+  │     ├─ 读取 CH2 24-bit ADC → 差分电压
+  │     ├─ 应用温度校准 → PT100 阻值
+  │     └─ CVD 方程 → 温度 (℃)
   │
-  └─ 检测 PB1 (DRDY) 是否拉低
-       │
-       ├─ 是 → 延时 1ms 消抖，再次确认
-       │      └─ 读取 CH2 的 24-bit ADC 数据
-       │         └─ 串口输出：XX XX XX（3字节 HEX）
-       │
-       └─ 否 → 继续循环
+  ├─ 2. Ph_ReadAndConvert() → 读取 CH1 pH
+  │     ├─ 切换 TM7707 到 CH1 (Bipolar)
+  │     ├─ 等待 DRDY → 读取 CH1 ADC → 差分电压
+  │     ├─ 应用 pH 校准 (含 Nernst 温度补偿) → pH 值
+  │     └─ 切换回 CH2
+  │
+  ├─ 3. 串口输出: T=xx.xx C  R=xx.x ohm  pH=x.xx
+  │
+  └─ 4. 检测串口校准指令 (非阻塞, 1ms超时)
+        ├─ 温度校准: '1' '2' 's' 'o'
+        └─ pH 校准:  'a' 'b' 'c' 'p' 'q'
 ```
 
 ### 5.3 数据读取时序
@@ -212,22 +219,25 @@ TM7707 读取 24-bit ADC 数据：
 
 ```
 ../Core/Src/
-├── main.c              ← 主程序
+├── main.c              ← 主程序 (双通道: CH1=pH, CH2=温度)
 ├── spi.c               ← SPI1 初始化与 Msp
 ├── gpio.c              ← GPIO 初始化
 ├── usart.c             ← USART1 初始化
 ├── stm32f0xx_it.c      ← 中断服务函数
 ├── stm32f0xx_hal_msp.c ← HAL Msp 层
 ├── tm7707.c            ← TM7707 驱动（寄存器读写、校准、AD转换）
-├── temperature.c       ← 温度计算
+├── temperature.c       ← 温度计算 (CH2)
 ├── temp_calibration.c  ← 温度校准（单点/两点、Flash存储）
+├── ph.c                ← pH 计算 (CH1, 封装通道切换+ADC读取+校准)
+├── calibration.c       ← pH 校准（两点/单点、Flash存储、Nernst温度补偿）
 └── system_stm32f0xx.c  ← 系统初始化
 
 ../Core/Inc/
 ├── tm7707.h            ← TM7707 寄存器定义 + 函数声明
 ├── temperature.h       ← 温度计算声明
 ├── temp_calibration.h  ← 温度校准数据结构与API
-└── calibration.h       ← pH 校准数据结构
+├── ph.h                ← pH 测量模块声明
+└── calibration.h       ← pH 校准数据结构与API (PhCalData, PhCalPoint)
 ```
 
 ### 6.1 TM7707 驱动 API
@@ -253,10 +263,10 @@ TM7707 读取 24-bit ADC 数据：
 
 | 通道 | 增益 | 模式 | 极性 | 缓冲 | 用途 |
 |---|---|---|---|---|---|
-| CH1 | Gain=1 | Normal | Bipolar | ON | — |
-| CH2 | Gain=1 | Normal | Unipolar | ON | ADC 数据采集 |
+| CH1 | Gain=1 | Normal | Bipolar | ON | **pH 测量** (pH 探头通过运放缓冲输入) |
+| CH2 | Gain=1 | Normal | Bipolar | ON | **温度测量** (PT100 分压电路) |
 
-> CH2 在 `SetChannel` 中配置为 **Unipolar**（单极性），而自校准和初始化时为 **Bipolar**（双极性），使用时应确认极性设置一致。
+> 两个通道均在 `TM7707_Init` 中自校准为 Bipolar 模式。CH1 在 `Ph_ReadAndConvert()` 中显式写为 Bipolar, CH2 在 main 中同样保持 Bipolar 模式。不再使用 `TM7707_SetChannel`（Unipolar 版本）。
 
 ---
 
@@ -418,7 +428,141 @@ extern float cal_r2;          // 从 Flash 加载的真实参考电阻
 
 ---
 
-## 9. 项目文件说明
+## 9. pH 校准
+
+### 9.1 pH 测量原理
+
+pH 探头输出电压与 pH 值呈线性关系（Nernst 方程）：
+
+```
+E = E0 - slope × pH
+
+即:  pH = (zero_voltage - V_measured) / slope
+```
+
+| 参数 | 25℃ 理论值 | 说明 |
+|---|---|---|
+| `slope` | **-0.05916 V/pH** | Nernst 斜率，负值表示 pH 升高电压降低 |
+| `zero_voltage` | — | pH=0 时的电压 (V)，由校准推算 |
+
+**温度影响:** Nernst 斜率与绝对温度成正比。
+
+```
+slope(T) = slope(T_cal) × (T + 273.15) / (T_cal + 273.15)
+```
+
+> 例: 25℃ 时 slope=0.05916, 15℃ 时 slope≈0.0572 V/pH。不补偿会引入约 3.5% 误差。
+
+### 9.2 电路连接
+
+```
+pH探头 BNC → 运放电压跟随器 (阻抗匹配) → TM7707 CH1 (AIN1+, Bipolar)
+```
+
+- pH 探头是高阻抗信号源，TM7707 CH1 必须保持 **Buffer ON**
+- 运放缓冲后输入 AIN1+，AIN1- 接参考电平
+
+### 9.3 校准数据结构
+
+```c
+typedef struct {
+    float   slope;           // V/pH, 25℃理想值约 -0.05916
+    float   zero_voltage;    // pH=0时的电压 (V)
+    float   cal_temp;        // 校准时的温度 (℃), 用于温度补偿
+    uint8_t two_point_done;  // 0xA5 = 已完成两点校准
+    uint8_t magic_ok;        // 0xA5 = 校准数据有效
+} PhCalData;
+```
+
+### 9.4 两点校准原理
+
+用两种已知 pH 的标准缓冲液（如 pH 4.00 和 pH 6.86），记录各自电压：
+
+**已知:** 点1 (pH1, V1), 点2 (pH2, V2)
+
+**线性关系:** `V = zero_voltage - slope × pH`
+
+```
+slope        = -(V2 - V1) / (pH2 - pH1)
+zero_voltage = V1 + slope × pH1
+```
+
+> 注意: pH 升高 → 电压降低，因此 slope 为负值。缓冲液 pH 差值不能为 0。
+
+**验证:** 计算出的 slope 应接近 -0.059 V/pH (25℃)，偏差超过 ±10% 说明探头老化需更换。
+
+### 9.5 校准流程
+
+**准备:**
+1. pH 4.00 标准缓冲液
+2. pH 6.86 (或 pH 9.18) 标准缓冲液
+3. 两种缓冲液温度尽量接近 25℃
+
+**步骤:**
+1. pH 探头放入 pH 4.00 缓冲液 → 稳定后串口发送 `a`
+2. 清洗探头 → 放入 pH 6.86 缓冲液 → 稳定后串口发送 `b`（碱性可用 `c` 记录 pH 9.18）
+3. 串口发送 `p` → 计算并保存两点校准
+
+### 9.6 串口校准指令
+
+| 指令 | 功能 |
+|---|---|
+| `a` | 记录 pH 校准点1 (pH 4.00 缓冲液) |
+| `b` | 记录 pH 校准点2 (pH 6.86 缓冲液) |
+| `c` | 记录 pH 校准点2 (pH 9.18 缓冲液, 碱性替代) |
+| `p` | 执行两点校准并保存到 Flash |
+| `q` | 快速单点偏移校准 (只用点1, slope使用理论值) |
+| `1` `2` `s` `o` | 温度校准指令 (不变) |
+
+### 9.7 pH 测量 API (ph.h)
+
+```c
+void  Ph_Init(void);       // 上电从 Flash 加载 pH 校准数据
+float Ph_ReadAndConvert(    // 完整 CH1 读取: 切换通道→读ADC→校准→切回CH2
+    float temperature,      //   当前温度 (℃), 用于 Nernst 温度补偿
+    float *voltage_out);    //   输出原始电压 (V), 可为 NULL
+void  Ph_ProcessUartChar(   // 处理串口 pH 校准指令
+    uint8_t ch, float v_raw, float ph_current, float temperature);
+```
+
+### 9.8 默认参数 (未校准时)
+
+```c
+slope        = -0.05916 V/pH    // Nernst 理论值 @25℃
+zero_voltage = 0.41412 V       // 假设 pH=7 时电压为 0V (理想情况)
+cal_temp     = 25.0℃
+```
+
+> 未校准读数仅供参考。建议尽快用标准缓冲液进行两点校准。
+
+---
+
+## 10. Flash 存储布局 (完整)
+
+STM32F030x6: 32KB Flash, 每页 1KB, 最后一页起始 `0x08007C00`
+
+| 偏移 | 大小 | 模块 | 内容 |
+|---|---|---|---|
+| 0 | 1B | pH 校准 | magic_ok (0xA5) |
+| 1 | 1B | pH 校准 | two_point_done (0xA5) |
+| 2-3 | 2B | pH 校准 | cal_temp (int16, 0.1℃) |
+| 4-7 | 4B | pH 校准 | slope (float, V/pH) |
+| 8-11 | 4B | pH 校准 | zero_voltage (float, V) |
+| 12-15 | 4B | — | 保留 |
+| 16 | 1B | 温度校准 | magic_ok (0xA5) |
+| 17 | 1B | 温度校准 | two_point_done (0xA5) |
+| 18-19 | 2B | 温度校准 | 保留 |
+| 20-23 | 4B | 温度校准 | v_supply_eff (float) |
+| 24-27 | 4B | 温度校准 | r2_eff (float) |
+| 28-31 | 4B | 温度校准 | v_offset (float) |
+
+> **互相备份机制:** `PhCal_Save()` 在擦除前备份温度数据(偏移16~31)并写回; `TempCal_Save()` 在擦除前备份 pH 数据(偏移0~11)并写回。保存一种校准不会丢失另一种。
+
+> **已知问题:** 代码中 `32U * FLASH_PAGE_SIZE` 按 32KB Flash 计算，但 STM32F030F4Px 只有 16KB。正确地址应为 `0x08003C00`。修复时改为 `16U` 即可。
+
+---
+
+## 11. 项目文件说明
 
 | 文件 | 说明 |
 |---|---|
@@ -427,10 +571,11 @@ extern float cal_r2;          // 从 Flash 加载的真实参考电阻
 | `adc_data.uvguix.*` | 用户 GUI 布局 |
 | `startup_stm32f030x6.s` | 启动文件 |
 | `../adc_data.ioc` | STM32CubeMX 配置文件 |
+| `../SCH_Schematic1_2026-06-28.pdf` | 电路原理图 |
 
 ---
 
-## 10. 开发环境
+## 12. 开发环境
 
 | 工具 | 版本 |
 |---|---|
@@ -441,4 +586,4 @@ extern float cal_r2;          // 从 Flash 加载的真实参考电阻
 
 ---
 
-> 最后更新：2026-06-17
+> 最后更新：2026-07-01

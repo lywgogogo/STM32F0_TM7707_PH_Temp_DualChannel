@@ -464,6 +464,16 @@
               <FileType>1</FileType>
               <FilePath>..\Core\Src\temp_calibration.c</FilePath>
             </File>
+            <File>
+              <FileName>ph.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\ph.c</FilePath>
+            </File>
+            <File>
+              <FileName>ph.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\Core\Inc\ph.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
